@@ -1,133 +1,132 @@
-import os
-import re
-import asyncio
 from dotenv import load_dotenv
+import os
 from openai import AsyncAzureOpenAI
-from agents import Agent, Runner, function_tool, OpenAIChatCompletionsModel, set_tracing_disabled
+from agents import (
+    Agent,
+    Runner,
+    function_tool,
+    OpenAIChatCompletionsModel,
+    set_tracing_disabled,
+)
+from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX
+from pypdf import PdfReader
 
+# Load credentials
 load_dotenv(override=True)
+AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
+AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
+DEPLOYMENT = "gpt-5.4-ptu"
+
+# Configure OpenAI SDK
 set_tracing_disabled(True)
 
-DEPLOYMENT = "gpt-5.4-ptu"
+azure_client = AsyncAzureOpenAI(
+    azure_endpoint=AZURE_OPENAI_ENDPOINT,
+    api_key=AZURE_OPENAI_API_KEY,
+    api_version="2024-10-21",
+)
 
 azure_model = OpenAIChatCompletionsModel(
     model=DEPLOYMENT,
-    openai_client=AsyncAzureOpenAI(
-        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-        api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-        api_version="2024-10-21",
-    ),
+    openai_client=azure_client,
 )
 
-UC_DIRECTORY = [
-    {
-        "department": "Admissions Office",
-        "keywords": "admission admissions application applications apply first-year freshman transfer "
-                    "requirements materials campus visit visits tour tours open house",
-        "phone": "(513) 556-1100",
-        "email": "admissions@uc.edu",
-        "website": "https://www.admissions.uc.edu/",
-    },
-    {
-        "department": "Enrollment Services",
-        "keywords": "financial aid scholarship scholarships registrar records transcript transcripts "
-                    "student status billing bill tuition cost credit fees fee bursar",
-        "phone": "(513) 556-1000",
-        "email": "enrollmentservices@uc.edu",
-        "website": "https://www.onestop.uc.edu/",
-    },
-    {
-        "department": "Housing",
-        "keywords": "housing dorm dorms residence hall halls meal meals plan plans food deadline deadlines",
-        "phone": "(513) 556-9800",
-        "email": "uchousing@uc.edu",
-        "website": "https://www.uc.edu/campus-life/housing.html",
-    },
-    {
-        "department": "IT Help Desk",
-        "keywords": "it email account accounts password reset ticket tickets technical tech login uc",
-        "phone": "(513) 556-4357",
-        "email": None,
-        "website": "https://www.uc.edu/about/ucit/help.html (portal: uc.edu/ithelp)",
-    },
-    {
-        "department": "Parking Services",
-        "keywords": "parking park lot lots pass passes permit permits",
-        "phone": "(513) 556-2283",
-        "email": "parking@uc.edu",
-        "website": "https://www.uc.edu/about/parking.html",
-    },
-]
+reader = PdfReader("notes/directory.pdf")
+raw_pages = []
+for page in reader.pages:
+    text = page.extract_text()
+    if text:
+        raw_pages.append(text)
 
-STOPWORDS = {"a", "an", "the", "my", "i", "to", "of", "for", "do", "does", "is", "what", "where",
-             "who", "how", "about", "on", "in", "and", "or", "me", "need", "want", "with", "can", "you"}
+# The PDF inserts a newline between almost every word, so collapse whitespace first.
+directory_text = " ".join(" ".join(raw_pages).split())
 
-def _words(text):
-    return {w for w in re.findall(r"[a-z]+", text.lower()) if w not in STOPWORDS}
+_department_pattern = re.compile(
+    r"(?P<num>\d+)\.\s+"
+    r"(?P<name>.+?)\s+"
+    r"●\s+Topics:\s+(?P<topics>.+?)\s+"
+    r"●\s+Phone number:\s+(?P<phone>.+?)\s+"
+    r"●\s+Email:\s+(?P<email>.+?)\s+"
+    r"●\s+Website:\s+(?P<website>\S+)",
+    re.IGNORECASE,
+)
 
-def find_department(question_topic: str) -> str:
-    """Find the UC office that handles a student's or parent's question. Pass the key topic,
-    for example 'parking pass', 'tuition cost', 'dorm meal plan', or 'password reset'.
-    Returns the department name, phone, email, and website."""
-    query = _words(question_topic)
-    best, best_score = None, 0
-    for entry in UC_DIRECTORY:
-        score = len(query & _words(entry["keywords"] + " " + entry["department"]))
-        if score > best_score:
-            best, best_score = entry, score
-    if best is None:
-        return "No matching UC department found. Direct the person to https://www.uc.edu/"
-    email = best["email"] or "No email; submit requests through the online portal"
-    return (f"Department: {best['department']}\n"
-            f"Phone: {best['phone']}\n"
-            f"Email: {email}\n"
-            f"Website: {best['website']}")
+directory_entries = []
+for match in _department_pattern.finditer(directory_text):
+    directory_entries.append(
+        {
+            "name": match.group("name").strip(),
+            "topics": match.group("topics").strip(),
+            "phone": match.group("phone").strip(),
+            "email": match.group("email").strip(),
+            "website": match.group("website").strip().rstrip("."),
+        }
+    )
 
-lookup_uc_department = function_tool(find_department)
+def _format_directory_entry(entry: dict) -> str:
+    return (
+        f"Department: {entry['name']}\n"
+        f"Topics: {entry['topics']}\n"
+        f"Phone: {entry['phone']}\n"
+        f"Email: {entry['email']}\n"
+        f"Website: {entry['website']}"
+    )
 
-directory_agent = Agent(
-    name="Directory Agent",
-    instructions=(
-        "You help new students and parents find the right UC office. "
-        "For any question about who to contact, call lookup_uc_department first. "
-        "Reply with the department name, phone, email, and website it returns. "
-        "If no department matches, say so and point to https://www.uc.edu/. "
-        "Never invent phone numbers, emails, or URLs."
-    ),
+def _entry_matches(entry: dict, query: str) -> bool:
+    haystack = f"{entry['name']} {entry['topics']}".lower()
+    if query in haystack:
+        return True
+    words = [word for word in re.split(r"[^a-z0-9]+", query) if len(word) > 2]
+    if not words:
+        return False
+    return all(word in haystack for word in words)
+
+@function_tool
+def uc_directory_search(topic: str) -> str:
+    """Look up a UC department in the campus directory and return
+    its phone number, email, and website.
+
+    Args:
+        topic: A department name or keywords from the user's question
+            (for example "housing", "admissions", or "parking pass").
+    """
+    print(f"Tool called to look up the department for: {topic}")
+    query = topic.strip().lower()
+    if not query:
+        return "Please provide a department name or topic to search."
+
+    matches = [entry for entry in directory_entries if _entry_matches(entry, query)]
+    if not matches:
+        words = [word for word in re.split(r"[^a-z0-9]+", query) if len(word) > 3]
+        for entry in directory_entries:
+            haystack = f"{entry['name']} {entry['topics']}".lower()
+            if any(word in haystack for word in words):
+                matches.append(entry)
+
+    if not matches:
+        return (
+            f"We could not find anything related to '{topic}' in the directory. "
+            "Direct the student to the Automated Directory Attendant at (513) 556-6000."
+        )
+
+    return "\n\n".join(_format_directory_entry(entry) for entry in matches)
+
+uc_directory_instructions = f"""{RECOMMENDED_PROMPT_PREFIX}
+    You are a helpful assistant that can search the UC directory for information.
+
+    Always call the uc_directory_search tool before answering questions about
+    department contacts, phone numbers, emails, or websites. Pass department names
+    or topic keywords from the user's question (for example "housing" or "financial aid").
+    Use only the phone, email, and website returned by the tool. Do not invent contact details.
+
+    If the tool finds a department, return its contact information clearly.
+    If the tool does not find a match, direct the student to the Automated Directory
+    Attendant at (513) 556-6000.
+    """
+
+uc_directory_agent = Agent(
+    name="UC Directory Agent",
+    instructions=uc_directory_instructions,
     model=azure_model,
-    tools=[lookup_uc_department],
+    tools=[uc_directory_search],
 )
-
-def run_offline_tests():
-    print("=== OFFLINE TESTS (no API calls) ===")
-    tests = [
-        "parking pass",
-        "tuition cost per credit",
-        "reset my password",
-        "transfer application",
-        "dorm meal plan",
-        "pizza delivery",
-    ]
-    for q in tests:
-        print(f"{q!r} -> {find_department(q).splitlines()[0]}")
-    print()
-
-async def run_live_tests():
-    print("=== LIVE AGENT TESTS ===")
-    if not os.getenv("AZURE_OPENAI_API_KEY"):
-        print("No AZURE_OPENAI_API_KEY found in .env. Skipping live tests.")
-        return
-    questions = [
-        "Who do I contact about parking passes?",
-        "Who handles tuition and cost per credit?",
-        "I forgot my UC password, what do I do?",
-    ]
-    for q in questions:
-        result = await Runner.run(directory_agent, q)
-        print("Q:", q)
-        print("A:", result.final_output)
-        print()
-
-if __name__ == "__main__":
-    run_offline_tests()
-    asyncio.run(run_live_tests())
