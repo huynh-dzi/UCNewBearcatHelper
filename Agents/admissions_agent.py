@@ -103,7 +103,7 @@ def log_lead_tool(name: str, interest: str) -> str:
     """Record a student's name and their area of interest or program, the semester
     they are thinking about applying to UC (fall 2027, spring 2027, or summer 2027)
     and a question they may have, so that an admissions counselor can reach out.
-
+    If the student already introduces their name at the beginning, don't ask for their name again.
     Args:
         name: The student's name, if they provided one.
         interest: What program or area the student may want to pursue in college.
