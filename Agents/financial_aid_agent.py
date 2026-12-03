@@ -4,7 +4,7 @@ import asyncio
 from dotenv import load_dotenv
 from openai import AsyncAzureOpenAI
 from agents import Agent, Runner, function_tool, OpenAIChatCompletionsModel, set_tracing_disabled
-from financial_aid_data import FINANCIAL_AID_FACTS, ENROLLMENT_CONTACT
+from Data.financial_aid_data import FINANCIAL_AID_FACTS, ENROLLMENT_CONTACT
 
 load_dotenv(override=True)
 set_tracing_disabled(True)

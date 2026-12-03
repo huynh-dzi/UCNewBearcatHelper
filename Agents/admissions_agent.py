@@ -3,14 +3,12 @@ import os
 from openai import AsyncAzureOpenAI
 from agents import (
     Agent,
-    Runner,
     function_tool,
     OpenAIChatCompletionsModel,
     set_tracing_disabled,
 )
 from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX
-from pypdf import PdfReader
-from admissions_agent_data import APP_DEADLINES
+from Data.admissions_agent_data import APP_DEADLINES
 
 # Load credentials
 load_dotenv(override=True)
